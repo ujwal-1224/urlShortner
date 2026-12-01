@@ -1,21 +1,49 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { getUrlInfo } from "../services/api";
 
-export default function UrlResult({ result, onUpdateResult }) {
+export default function UrlResult({ result, onUpdateResult, onNotify }) {
   const [copied, setCopied] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [showQR, setShowQR] = useState(false);
+  const [autoSync, setAutoSync] = useState(false);
+  const syncTimerRef = useRef(null);
+
+  const shortCode = result?.shortCode;
+
+  // Auto-sync polling every 5 seconds when enabled
+  useEffect(() => {
+    if (autoSync && shortCode) {
+      syncTimerRef.current = setInterval(async () => {
+        try {
+          const updated = await getUrlInfo(shortCode);
+          if (onUpdateResult) {
+            onUpdateResult(updated);
+          }
+        } catch (err) {
+          console.warn("Auto-sync error:", err);
+        }
+      }, 5000);
+    }
+
+    return () => {
+      if (syncTimerRef.current) {
+        clearInterval(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+  }, [autoSync, shortCode, onUpdateResult]);
 
   if (!result) return null;
 
-  const { shortUrl, shortCode, originalUrl, clicks, createdAt } = result;
+  const { shortUrl, originalUrl, clicks, createdAt } = result;
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(shortUrl);
       setCopied(true);
+      if (onNotify) onNotify("Copied short link to clipboard!", "success");
       setTimeout(() => setCopied(false), 2200);
     } catch {
-      // Fallback for older browsers
       const textarea = document.createElement("textarea");
       textarea.value = shortUrl;
       document.body.appendChild(textarea);
@@ -23,6 +51,7 @@ export default function UrlResult({ result, onUpdateResult }) {
       document.execCommand("copy");
       document.body.removeChild(textarea);
       setCopied(true);
+      if (onNotify) onNotify("Copied short link to clipboard!", "success");
       setTimeout(() => setCopied(false), 2200);
     }
   };
@@ -35,12 +64,18 @@ export default function UrlResult({ result, onUpdateResult }) {
       if (onUpdateResult) {
         onUpdateResult(updated);
       }
+      if (onNotify) onNotify("Click analytics refreshed!", "info");
     } catch (err) {
       console.error("Failed to refresh stats:", err);
+      if (onNotify) onNotify("Failed to refresh statistics", "error");
     } finally {
       setIsRefreshing(false);
     }
   };
+
+  const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=10&data=${encodeURIComponent(
+    shortUrl
+  )}`;
 
   const formattedDate = createdAt
     ? new Date(createdAt).toLocaleDateString(undefined, {
@@ -55,11 +90,11 @@ export default function UrlResult({ result, onUpdateResult }) {
       <div className="result-header">
         <div className="badge-success">
           <span className="dot-pulse" aria-hidden="true" />
-          <span>Short Link Ready</span>
+          <span>Short Link Active</span>
         </div>
 
         {formattedDate && (
-          <span className="created-date" title="Created date">
+          <span className="created-date" title="Creation Date">
             Created {formattedDate}
           </span>
         )}
@@ -111,6 +146,23 @@ export default function UrlResult({ result, onUpdateResult }) {
             )}
           </button>
 
+          <button
+            id="btn-toggle-qr"
+            type="button"
+            className={`btn-qr ${showQR ? "active" : ""}`}
+            onClick={() => setShowQR((prev) => !prev)}
+            title="Toggle QR Code"
+            aria-label="Toggle QR code"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" />
+              <rect x="14" y="3" width="7" height="7" />
+              <rect x="14" y="14" width="7" height="7" />
+              <rect x="3" y="14" width="7" height="7" />
+            </svg>
+            <span>QR Code</span>
+          </button>
+
           <a
             id="btn-visit-url"
             href={shortUrl}
@@ -129,6 +181,33 @@ export default function UrlResult({ result, onUpdateResult }) {
           </a>
         </div>
       </div>
+
+      {/* QR Code Expansion Panel */}
+      {showQR && (
+        <div className="qr-panel animate-fade-in">
+          <div className="qr-image-wrapper">
+            <img src={qrImageUrl} alt={`QR Code for ${shortUrl}`} className="qr-image" />
+          </div>
+          <div className="qr-info">
+            <h4>Scan to open link</h4>
+            <p>Point your mobile camera at this QR code to visit the destination instantly.</p>
+            <a
+              href={qrImageUrl}
+              download={`qr-${shortCode}.png`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-download-qr"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>Download QR</span>
+            </a>
+          </div>
+        </div>
+      )}
 
       <div className="result-details">
         <div className="original-url-box">
@@ -159,6 +238,26 @@ export default function UrlResult({ result, onUpdateResult }) {
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
             </svg>
           </button>
+
+          <label className="auto-sync-toggle" title="Auto-refresh click counts every 5 seconds">
+            <input
+              type="checkbox"
+              checked={autoSync}
+              onChange={(e) => {
+                setAutoSync(e.target.checked);
+                if (onNotify) {
+                  onNotify(
+                    e.target.checked
+                      ? "Auto-sync enabled (updating every 5s)"
+                      : "Auto-sync disabled",
+                    "info"
+                  );
+                }
+              }}
+            />
+            <span className="toggle-slider"></span>
+            <span className="toggle-label">Live</span>
+          </label>
         </div>
       </div>
     </div>
